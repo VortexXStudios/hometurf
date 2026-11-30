@@ -11,6 +11,10 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #app canvas{position:fixed;inset:0;z-index:1;display:block}
 #camvid{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;display:none}
+#handCanvas{position:fixed;inset:0;width:100%;height:100%;z-index:3;pointer-events:none}
+button,.tb,.game,.mode{touch-action:manipulation}
+#arBtnToggle{pointer-events:auto;position:absolute;left:calc(118px + env(safe-area-inset-left));top:calc(52px + env(safe-area-inset-top));padding:6px 12px;border-radius:14px;border:1px solid rgba(255,255,255,.3);background:rgba(0,0,0,.4);font-size:12px}
+#arHint{position:absolute;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));text-align:center;font-size:13px;opacity:.85}
 .hidden{display:none!important}
 /* menu */
 #menu{position:fixed;inset:0;z-index:20;pointer-events:none;display:flex;flex-direction:column;justify-content:flex-end}
@@ -80,6 +84,7 @@ label.opt input[type=range]{flex:1}
 <body>
 <div id="app"></div>
 <video id="camvid" playsinline muted autoplay></video>
+<canvas id="handCanvas"></canvas>
 
 <div id="menu">
   <div class="panel">
@@ -128,6 +133,8 @@ label.opt input[type=range]{flex:1}
   <button id="quitBtn">✕</button>
   <button id="readyBtn" class="hidden">READY ▶</button>
   <button id="recenterBtn" class="hidden">⟲ Recenter</button>
+  <button id="arBtnToggle" class="hidden">🎮 Buttons</button>
+  <div id="arHint" class="hidden"></div>
 </div>
 
 <div id="over" class="hidden"><div class="card">
@@ -153,6 +160,12 @@ const UP = new V3(0, 1, 0);
 const _v1 = new V3(), _v2 = new V3(), _v3 = new V3(), _v4 = new V3(), _m1 = new THREE.Matrix4(), _q1 = new THREE.Quaternion();
 const wrapA = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
 const isTouch = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+// iOS Safari ignores user-scalable=no, so block double-tap and pinch zoom by hand
+let lastTouchEnd = 0;
+document.addEventListener('touchend', e => { const now = Date.now(); if (now - lastTouchEnd < 350) e.preventDefault(); lastTouchEnd = now; }, { passive: false });
+document.addEventListener('dblclick', e => e.preventDefault(), { passive: false });
+document.addEventListener('gesturechange', e => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', e => { if (e.touches.length > 1 || !e.target.closest('.panel')) e.preventDefault(); }, { passive: false });
 
 const settings = { frontOnly: false, arHeight: 1.3 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('ht_settings') || '{}')); } catch (e) {}
@@ -689,7 +702,7 @@ function updateItems(dt) {
       const p = it.pull; if (!p.s.ok || p.s.held) { it.pull = null; it.resting = false; continue; }
       p.t += dt * 3.5; const k = Math.min(1, p.t);
       it.mesh.position.lerpVectors(p.from, p.s.holdP, k * k); it.mesh.position.y += Math.sin(k * Math.PI) * 0.25;
-      if (k >= 1) { it.pull = null; grabItem(p.s, it); }
+      if (k >= 1) { it.pull = null; if (p.s.onArrive) p.s.onArrive(it); else grabItem(p.s, it); }
       continue;
     }
     if (it.armed) { it.fuse -= dt; if (it.fuse <= 0) { const p = it.mesh.position.clone(); removeItem(it); explode(p); continue; } }
@@ -730,6 +743,7 @@ function updateHud(dt) {
   if (bigT > 0 && (bigT -= dt) <= 0) $('bigMsg').style.opacity = 0;
   dmgFlash = Math.max(0, dmgFlash - dt * 1.2); $('dmg').style.opacity = dmgFlash;
   if (crossT > 0) crossT -= dt; $('xhair').classList.toggle('hit', crossT > 0);
+  $('xhair').style.display = mode === 'phonear' && !arButtons ? 'none' : '';
   if (isXR() || mode === 'menu') return;
   $('hpBar').style.width = (G.hp / G.maxHp * 100) + '%';
   setText('hpTxt', `${Math.ceil(G.hp)} HP`);
@@ -903,7 +917,12 @@ const JOINTS = ['wrist', 'thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-ph
   'middle-finger-metacarpal', 'middle-finger-phalanx-proximal', 'middle-finger-phalanx-intermediate', 'middle-finger-phalanx-distal', 'middle-finger-tip',
   'ring-finger-metacarpal', 'ring-finger-phalanx-proximal', 'ring-finger-phalanx-intermediate', 'ring-finger-phalanx-distal', 'ring-finger-tip',
   'pinky-finger-metacarpal', 'pinky-finger-phalanx-proximal', 'pinky-finger-phalanx-intermediate', 'pinky-finger-phalanx-distal', 'pinky-finger-tip'];
-const jointGeo = new THREE.SphereGeometry(0.009, 8, 6);
+const jointGeo = new THREE.SphereGeometry(0.007, 8, 6);
+// blue hand outline: bones between joints (wrist→each finger, finger chains, knuckle line)
+const BONES = [];
+[[0, 1], [1, 2], [2, 3], [3, 4]].forEach(p => BONES.push(p));
+for (let f = 0; f < 4; f++) { const m = 5 + f * 5; BONES.push([0, m], [m, m + 1], [m + 1, m + 2], [m + 2, m + 3], [m + 3, m + 4]); }
+BONES.push([6, 11], [11, 16], [16, 21]);
 const slots = [0, 1].map(i => {
   const ray = renderer.xr.getController(i), grip = renderer.xr.getControllerGrip(i), hand = renderer.xr.getHand(i);
   rig.add(ray, grip, hand);
@@ -913,8 +932,10 @@ const slots = [0, 1].map(i => {
     gripHeld: false, trigHeld: false, turned: false, sinceGrab: 9 };
   ray.addEventListener('connected', e => { s.source = e.data; s.hasPrev = false; s.hasTip = false; });
   ray.addEventListener('disconnected', () => { if (s.held) { const it = s.held; it.held = null; s.held = null; it.resting = false; } s.source = null; s.ok = false; });
-  s.glove = new THREE.Group(); s.glove.add(part(new THREE.BoxGeometry(0.08, 0.04, 0.11), 0xd9a77f, 0, 0, 0.01), part(new THREE.BoxGeometry(0.025, 0.025, 0.06), 0xd9a77f, -0.045, 0.01, -0.02)); s.glove.visible = false; scene.add(s.glove);
-  s.joints = JOINTS.map(() => { const m = new THREE.Mesh(jointGeo, mat(0xd9a77f)); m.visible = false; scene.add(m); return m; });
+  s.glove = new THREE.Group(); s.glove.add(part(new THREE.BoxGeometry(0.08, 0.04, 0.11), 0x3aa0ff, 0, 0, 0.01), part(new THREE.BoxGeometry(0.025, 0.025, 0.06), 0x3aa0ff, -0.045, 0.01, -0.02)); s.glove.visible = false; scene.add(s.glove);
+  s.joints = JOINTS.map(() => { const m = new THREE.Mesh(jointGeo, bmat(0x8fd0ff)); m.visible = false; scene.add(m); return m; });
+  const bg = new THREE.BufferGeometry(); bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BONES.length * 6), 3));
+  s.bones = new THREE.LineSegments(bg, new THREE.LineBasicMaterial({ color: 0x3aa0ff, transparent: true, opacity: 0.95 })); s.bones.visible = false; s.bones.frustumCulled = false; scene.add(s.bones);
   const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
   s.laser = new THREE.Line(lg, new THREE.LineBasicMaterial({ color: 0xff3030, transparent: true, opacity: 0.45 })); s.laser.visible = false; s.laser.frustumCulled = false; scene.add(s.laser);
   return s;
@@ -997,10 +1018,15 @@ const HAND_MELEE_Q = new THREE.Quaternion().setFromAxisAngle(new V3(1, 0, 0), Ma
 const headVel = new V3(), headPrev = new V3(); let headHas = false;
 function slotLogic(s, dt) {
   s.sinceGrab += dt;
-  if (!s.ok) { s.glove.visible = false; s.laser.visible = false; for (const m of s.joints) m.visible = false; return; }
+  if (!s.ok) { s.glove.visible = false; s.laser.visible = false; s.bones.visible = false; for (const m of s.joints) m.visible = false; return; }
   // visuals
-  if (s.isHand) { s.glove.visible = false; JOINTS.forEach((n, k) => { const m = s.joints[k]; m.visible = jp(s, n, m.position); }); }
-  else { for (const m of s.joints) m.visible = false; s.glove.visible = !s.held; s.glove.position.copy(s.holdP); s.glove.quaternion.copy(s.holdQ); }
+  if (s.isHand) {
+    s.glove.visible = false; JOINTS.forEach((n, k) => { const m = s.joints[k]; m.visible = jp(s, n, m.position); });
+    const bp = s.bones.geometry.attributes.position;
+    BONES.forEach(([a, b], k) => { const A = s.joints[a].position, B = s.joints[b].position; bp.setXYZ(k * 2, A.x, A.y, A.z); bp.setXYZ(k * 2 + 1, B.x, B.y, B.z); });
+    bp.needsUpdate = true; s.bones.visible = true;
+  }
+  else { for (const m of s.joints) m.visible = false; s.bones.visible = false; s.glove.visible = !s.held; s.glove.position.copy(s.holdP); s.glove.quaternion.copy(s.holdQ); }
   if (G.state === 'over') return;
   if (s.grabEdge && !s.held) tryGrabVR(s);
   else if (s.relEdge && s.held) releaseVR(s);
@@ -1117,6 +1143,166 @@ function readPlanes(frame) {
   mrPlanes = list; mrSurfaces = surf; if (fl !== null && Math.abs(fl) < 0.3) floorY = fl;
 }
 
+// ============================================================ phone AR: camera hand tracking (MediaPipe)
+// ✊ fist over loot (on screen) = pull it into your hand · ✋ open = drop/throw
+// 👊 fist + punch motion = hit zombies within reach · 👉 finger gun + drop thumb = shoot
+const HC = $('handCanvas'), hctx = HC.getContext('2d');
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+let handLm = null, handLoading = false, lastVT = -1, arButtons = false;
+const HAND_CONN = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]];
+function sizeHandCanvas() { const dpr = Math.min(devicePixelRatio, 2); HC.width = innerWidth * dpr; HC.height = innerHeight * dpr; hctx.setTransform(dpr, 0, 0, dpr, 0, 0); }
+sizeHandCanvas();
+async function loadHands() {
+  if (handLm || handLoading) return; handLoading = true;
+  try {
+    const vision = await import(MP + '/vision_bundle.mjs');
+    const fs = await vision.FilesetResolver.forVisionTasks(MP + '/wasm');
+    const opts = (delegate) => ({ baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate },
+      runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
+    try { handLm = await vision.HandLandmarker.createFromOptions(fs, opts('GPU')); } catch (e) { handLm = await vision.HandLandmarker.createFromOptions(fs, opts('CPU')); }
+    if (mode === 'phonear') msg('HANDS READY', 'Hold the phone in one hand, use the other in front of the camera', 4);
+  } catch (e) {
+    toast('Hand tracking failed to load — buttons turned on'); setARButtons(true);
+  }
+  handLoading = false;
+}
+function setARButtons(on) { arButtons = on; $('touchUI').classList.toggle('hidden', !(mode === 'touch' || (mode === 'phonear' && arButtons))); $('arBtnToggle').textContent = on ? '✋ Hands only' : '🎮 Buttons'; }
+const arHands = [0, 1].map(i => {
+  const h = { i, ok: false, lost: 9, lastT: 0, scr: Array.from({ length: 21 }, () => ({ x: 0, y: 0 })), pos3: new V3(), has3: false, vel3: new V3(), depth: 0.45,
+    fist: false, fistN: 0, openN: 0, fistEdge: false, relEdge: false, gun: false, thumbDown: false, thumbEdge: false, held: null, punchCD: 0,
+    palm: { x: 0, y: 0 }, aim: { x: 0, y: 0 }, mesh: null, meshType: null, target: null };
+  h.holdP = h.pos3; h.onArrive = (it) => arArrive(h, it); return h;
+});
+const CAMP = new V3(), CAMF = new V3(), RAYD = new V3(), SCR = { x: 0, y: 0, z: 0 }, HP3 = new V3(), _m2 = new THREE.Matrix4();
+function vidMap() { const v = $('camvid'); const vw = v.videoWidth || 1, vh = v.videoHeight || 1, s = Math.max(innerWidth / vw, innerHeight / vh); return { s, ox: (innerWidth - vw * s) / 2, oy: (innerHeight - vh * s) / 2, vw, vh }; }
+function screenRay(x, y, out) { return out.set(x / innerWidth * 2 - 1, -(y / innerHeight * 2 - 1), 0.5).unproject(camera).sub(CAMP).normalize(); }
+function toScreen(p, out) { _v4.copy(p).project(camera); out.x = (_v4.x + 1) / 2 * innerWidth; out.y = (1 - _v4.y) / 2 * innerHeight; out.z = _v4.z; return out; }
+const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+const d2 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function arReadHand(h, lm, wl, M, fpx, now) {
+  for (let k = 0; k < 21; k++) { h.scr[k].x = M.ox + lm[k].x * M.vw * M.s; h.scr[k].y = M.oy + lm[k].y * M.vh * M.s; }
+  const L = wl || lm, W0 = L[0];
+  const ext = (tip, pip) => d3(L[tip], W0) > d3(L[pip], W0) * 1.12;
+  const iE = ext(8, 6), mE = ext(12, 10), rE = ext(16, 14), pE = ext(20, 18), n = iE + mE + rE + pE;
+  const fistNow = n === 0;
+  h.gun = iE && !mE && !rE && !pE;
+  // debounced fist / open
+  h.fistN = fistNow ? h.fistN + 1 : 0; h.openN = fistNow ? 0 : h.openN + 1;
+  if (!h.fist && h.fistN >= 2) { h.fist = true; h.fistEdge = true; }
+  if (h.fist && h.openN >= 2) { h.fist = false; h.relEdge = true; }
+  // thumb hammer for the finger gun
+  const td = d3(L[4], L[5]) / (wl ? 1 : 1) , big = wl ? 1 : d3(L[0], L[9]) / 0.09;
+  const tn = td / big;
+  if (!h.thumbDown && tn < 0.045) { h.thumbDown = true; h.thumbEdge = true; } else if (h.thumbDown && tn > 0.065) h.thumbDown = false;
+  // palm screen point + depth from apparent hand size → 3D hand position
+  const S = h.scr; h.palm.x = (S[0].x + S[5].x + S[9].x + S[17].x) / 4; h.palm.y = (S[0].y + S[5].y + S[9].y + S[17].y) / 4;
+  h.aim.x = S[8].x + (S[8].x - S[5].x) * 0.35; h.aim.y = S[8].y + (S[8].y - S[5].y) * 0.35;
+  const pxPerM = Math.max(d2(S[0], S[9]) / 0.09, d2(S[5], S[17]) / 0.075, 1);
+  h.depth += (clamp(fpx / pxPerM, 0.15, 1.0) - h.depth) * 0.5;
+  screenRay(h.palm.x, h.palm.y, RAYD); HP3.copy(CAMP).addScaledVector(RAYD, h.depth / Math.max(0.3, RAYD.dot(CAMF)));
+  const dtR = h.lastT ? Math.max(1 / 60, (now - h.lastT) / 1000) : 1 / 30; h.lastT = now;
+  if (h.has3) { _v1.subVectors(HP3, h.pos3).divideScalar(dtR); h.vel3.lerp(_v1, 0.55); } else h.vel3.set(0, 0, 0);
+  h.pos3.copy(HP3); h.has3 = true; h.lost = 0;
+}
+function arDropHeld(h, thrown) {
+  const it = h.held; if (!it) return; h.held = null; it.held = null; it.resting = false;
+  if (thrown) { it.vel.copy(h.vel3).multiplyScalar(1.4).addScaledVector(CAMF, 5).add(_v1.set(0, 2, 0)); it.spin = 8; if (it.kind === 'nade') { it.armed = true; it.fuse = 2.2; sfx('pin'); } }
+  else it.vel.set(0, 0, 0);
+}
+function arArrive(h, it) {
+  if (it.kind === 'nade') { it.held = h; h.held = it; it.mesh.rotation.set(0, 0, 0); sfx('grab'); toast('Grenade in hand — open your hand while moving it to throw'); return; }
+  if (!touchPickup(it, true)) { it.resting = false; }
+}
+function arFindItem(h) {
+  let best = null, bd = 95;
+  for (const it of items) {
+    if (it.held || it.pull || it.armed || it.kind === 'crate') continue;
+    toScreen(it.mesh.position, SCR); if (SCR.z > 1 || SCR.z < -1) continue;
+    const dd = Math.hypot(SCR.x - h.palm.x, SCR.y - h.palm.y); if (dd < bd) { bd = dd; best = it; }
+  }
+  return best;
+}
+function arPunch(h, speed, fpx) {
+  h.punchCD = 0.35; let hits = 0; const d = W[P.melee];
+  const dmg = d.dmg * clamp(speed / 1.8, 0.6, 2.0), charge = speed > 2.8;
+  const reach = 1.3 + d.reach * 0.6;
+  for (const z of zombies) {
+    if (z.dead || hits >= (P.melee === 'fists' ? 1 : 2)) continue;
+    const zx = z.group.position.x - CAMP.x, zz = z.group.position.z - CAMP.z; if (Math.hypot(zx, zz) > reach + z.radius) continue;
+    for (const sp of [z.sph[2], z.sph[1], z.sph[0]]) {
+      if (sp.off) continue; toScreen(sp.c, SCR); if (SCR.z > 1) continue;
+      const depth = _v1.subVectors(sp.c, CAMP).dot(CAMF); if (depth < 0.05) continue;
+      const pr = sp.r * fpx / depth;
+      if (Math.hypot(SCR.x - h.palm.x, SCR.y - h.palm.y) < pr + 45) { z.hurt(dmg * (sp.head ? 1.5 : 1), CAMF, sp.head, charge ? 'charge' : 'melee', sp.c); hits++; break; }
+    }
+  }
+  for (const it of items.slice()) if (it.kind === 'crate' && it.mesh.position.distanceTo(CAMP) < reach + 0.4) { toScreen(it.mesh.position, SCR); if (Math.hypot(SCR.x - h.palm.x, SCR.y - h.palm.y) < 110) { damageCrate(it, dmg, CAMF); hits++; } }
+  if (hits) { flashCross(); if (charge) msg('CHARGE!', '', 0.6); } else sfx('swing');
+}
+function arHandMesh(h, type) {
+  if (h.meshType === type) return; if (h.mesh) { scene.remove(h.mesh); h.mesh = null; } h.meshType = type;
+  if (type) { h.mesh = proto(type).clone(); scene.add(h.mesh); }
+}
+function drawHand(h) {
+  const S = h.scr, c = hctx;
+  c.save(); c.lineCap = 'round'; c.lineJoin = 'round'; c.shadowColor = '#3aa0ff'; c.shadowBlur = 14;
+  if (h.fist) { c.fillStyle = 'rgba(58,160,255,0.28)'; c.beginPath(); [0, 1, 5, 9, 13, 17].forEach((k, j) => j ? c.lineTo(S[k].x, S[k].y) : c.moveTo(S[k].x, S[k].y)); c.closePath(); c.fill(); }
+  c.strokeStyle = 'rgba(80,175,255,0.95)'; c.lineWidth = 5; c.beginPath();
+  for (const [a, b] of HAND_CONN) { c.moveTo(S[a].x, S[a].y); c.lineTo(S[b].x, S[b].y); } c.stroke();
+  c.shadowBlur = 6; c.fillStyle = '#d8eeff';
+  for (const p of S) { c.beginPath(); c.arc(p.x, p.y, 4.5, 0, Math.PI * 2); c.fill(); }
+  if (h.gun) { c.strokeStyle = h.thumbDown ? '#ff4040' : '#ffffff'; c.lineWidth = 2.5; c.shadowColor = '#ff2020'; c.beginPath(); c.arc(h.aim.x, h.aim.y, 13, 0, Math.PI * 2); c.moveTo(h.aim.x - 20, h.aim.y); c.lineTo(h.aim.x + 20, h.aim.y); c.moveTo(h.aim.x, h.aim.y - 20); c.lineTo(h.aim.x, h.aim.y + 20); c.stroke(); }
+  if (h.target && !h.held) { toScreen(h.target.mesh.position, SCR); c.strokeStyle = '#ffd34d'; c.shadowColor = '#ffd34d'; c.lineWidth = 3; c.beginPath(); c.arc(SCR.x, SCR.y, 30, 0, Math.PI * 2); c.stroke(); }
+  c.restore();
+}
+function updateARHands(dt) {
+  hctx.clearRect(0, 0, innerWidth, innerHeight);
+  if (!handLm) { if (!arButtons) setText('arHint', handLoading ? 'Loading hand tracking…' : ''); return; }
+  const v = $('camvid'); camera.updateMatrixWorld(); camera.getWorldPosition(CAMP); camera.getWorldDirection(CAMF);
+  const fpx = (innerHeight / 2) / Math.tan(camera.fov * DEG / 2), now = performance.now();
+  for (const h of arHands) { h.lost += dt; if (h.punchCD > 0) h.punchCD -= dt; }
+  if (v.readyState >= 2 && v.currentTime !== lastVT) {
+    lastVT = v.currentTime; let res = null;
+    try { res = handLm.detectForVideo(v, now); } catch (e) {}
+    if (res && res.landmarks) {
+      const M = vidMap(), taken = [false, false];
+      res.landmarks.slice(0, 2).forEach((lm, k) => {
+        const wx = M.ox + lm[0].x * M.vw * M.s, wy = M.oy + lm[0].y * M.vh * M.s;
+        let bi = -1, bd = 1e9;
+        arHands.forEach((h, j) => { if (taken[j]) return; const dd = h.lost < 0.4 ? Math.hypot(h.scr[0].x - wx, h.scr[0].y - wy) : 5000 + j; if (dd < bd) { bd = dd; bi = j; } });
+        if (bi < 0) return; taken[bi] = true;
+        arReadHand(arHands[bi], lm, res.worldLandmarks && res.worldLandmarks[k], M, fpx, now);
+      });
+    }
+  }
+  let anyHand = false;
+  for (const h of arHands) {
+    const was = h.ok; h.ok = h.lost < 0.35;
+    if (!h.ok) { if (was) { arDropHeld(h, false); h.fist = false; h.has3 = false; h.lastT = 0; } arHandMesh(h, null); h.fistEdge = h.relEdge = h.thumbEdge = false; continue; }
+    anyHand = true;
+    if (G.state !== 'over') {
+      h.target = !h.held && !h.fist ? arFindItem(h) : null;
+      if (h.fistEdge && !h.held) { const it = arFindItem(h); if (it) startPull(h, it); }
+      if (h.relEdge && h.held) arDropHeld(h, true);
+      const speed = h.vel3.length();
+      if (h.fist && !h.held && h.punchCD <= 0 && speed > 1.1) arPunch(h, speed, fpx);
+      if (h.gun && !h.fist) {
+        const gs = P.gs[curGun()]; screenRay(h.aim.x, h.aim.y, RAYD);
+        arHandMesh(h, curGun()); h.mesh.position.copy(h.pos3); _v2.copy(h.pos3).add(RAYD); h.mesh.quaternion.setFromRotationMatrix(_m2.lookAt(h.pos3, _v2, UP)); h.mesh.updateMatrixWorld(true);
+        const mz = _v3.copy(W[curGun()].muzzle).applyMatrix4(h.mesh.matrixWorld);
+        tryFire(gs, CAMP, RAYD, h.thumbDown, h.thumbEdge, mz);
+      } else if (h.fist && !h.held && P.melee !== 'fists') {
+        arHandMesh(h, P.melee); h.mesh.position.copy(h.pos3); _v2.copy(h.pos3).addScaledVector(CAMF, 0.4).add(_v1.set(0, 0.8, 0)); h.mesh.quaternion.setFromRotationMatrix(_m2.lookAt(h.pos3, _v2, UP));
+      } else arHandMesh(h, null);
+      if (h.held) h.held.mesh.position.copy(h.pos3);
+    }
+    h.fistEdge = h.relEdge = h.thumbEdge = false;
+    drawHand(h);
+  }
+  if (!arButtons) setText('arHint', anyHand ? `✊ grab loot · 👊 punch · 👉 finger gun, drop thumb to shoot · ${W[curGun()].name} ${P.gs[curGun()].mag}/${G.ammo[W[curGun()].ammo]}` : 'Show your free hand to the camera');
+}
+function clearAR() { hctx.clearRect(0, 0, innerWidth, innerHeight); for (const h of arHands) { arHandMesh(h, null); h.held = null; h.ok = false; h.lost = 9; h.fist = false; h.has3 = false; } }
+
 // ============================================================ spawning
 function frontAngle(spread) { return G.frontYaw + (settings.frontOnly ? rand(-0.9, 0.9) : rand(-Math.PI, Math.PI)) * (spread || 1); }
 function getSpawnPos() {
@@ -1187,8 +1373,11 @@ function applyModeLook(m) {
   scene.background = houseMode ? SKY : null; scene.fog = houseMode && m !== 'menu' ? FOG : null;
   renderer.setClearColor(0x000000, houseMode ? 1 : 0);
   hemi.intensity = houseMode ? 1.7 : 2.4; hemi.color.setHex(houseMode ? 0xa9b8e0 : 0xffffff);
-  vm.visible = m === 'touch' || m === 'phonear';
-  $('touchUI').classList.toggle('hidden', !isTouch || !(m === 'touch' || m === 'phonear'));
+  vm.visible = m === 'touch' || (m === 'phonear' && arButtons);
+  $('touchUI').classList.toggle('hidden', !isTouch || !(m === 'touch' || (m === 'phonear' && arButtons)));
+  $('arBtnToggle').classList.toggle('hidden', m !== 'phonear');
+  $('arHint').classList.toggle('hidden', m !== 'phonear');
+  if (m !== 'phonear') clearAR();
   $('hud').classList.toggle('hidden', !(m === 'touch' || m === 'phonear'));
   $('menu').classList.toggle('hidden', m !== 'menu');
   $('joyZone').classList.toggle('hidden', m !== 'touch');
@@ -1208,7 +1397,7 @@ function toMenu(fromXREnd) {
   stopCamera(); for (const z of zombies) z.dispose(); zombies.length = 0; for (const it of items.slice()) removeItem(it);
   mode = 'menu'; rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0); camera.rotation.set(0, 0, 0); applyModeLook('menu');
   if (document.pointerLockElement) document.exitPointerLock();
-  $('over').classList.add('hidden'); for (const s of slots) { s.glove.visible = false; s.laser.visible = false; s.joints.forEach(j => j.visible = false); }
+  $('over').classList.add('hidden'); for (const s of slots) { s.glove.visible = false; s.laser.visible = false; s.bones.visible = false; s.joints.forEach(j => j.visible = false); }
   wrist.m.visible = false; msgPanel.visible = false; showBest();
 }
 let camStream = null;
@@ -1223,7 +1412,7 @@ async function startPhoneAR() {
     const vid = $('camvid'); vid.srcObject = camStream; vid.style.display = 'block'; await vid.play().catch(() => {});
     vid.onloadedmetadata = () => arFov();
   } catch (e) { toast('AR needs camera + motion access (' + (e.message || e.name) + ')'); stopCamera(); return; }
-  beginGame('phonear');
+  arButtons = false; beginGame('phonear'); loadHands();
 }
 async function startXR(kind) {
   audioInit();
@@ -1255,6 +1444,7 @@ $('menuBtn').onclick = () => toMenu();
 $('againBtn').onclick = () => { resetGame(); };
 $('readyBtn').onclick = () => { if (G.state === 'intermission') G.timer = 0; };
 $('recenterBtn').onclick = () => { arCalib = true; toast('Recentered'); };
+$('arBtnToggle').onclick = () => { setARButtons(!arButtons); vm.visible = arButtons; if (arButtons) setText('arHint', ''); };
 $('optFront').checked = !!settings.frontOnly; $('optFront').onchange = e => { settings.frontOnly = e.target.checked; saveSettings(); };
 $('optH').value = settings.arHeight; $('optHv').textContent = settings.arHeight.toFixed(2) + ' m';
 $('optH').oninput = e => { settings.arHeight = +e.target.value; $('optHv').textContent = settings.arHeight.toFixed(2) + ' m'; saveSettings(); };
@@ -1291,7 +1481,7 @@ renderer.setAnimationLoop((time, frame) => {
       if (mode === 'mr' && frame) { G.planeT -= dt; if (G.planeT <= 0) { G.planeT = 4; readPlanes(frame); } }
       for (const s of slots) slotLogic(s, dt);
       updateXRPanels(dt);
-    } else updateTouchPlayer(dt);
+    } else { updateTouchPlayer(dt); if (mode === 'phonear') updateARHands(dt); }
     camera.getWorldPosition(HEAD);
     if (useNav && (G.navT -= dt) <= 0) { G.navT = 0.25; navUpdate(HEAD.x, HEAD.z); }
     waveUpdate(dt);
@@ -1306,6 +1496,7 @@ renderer.setAnimationLoop((time, frame) => {
 window.addEventListener('resize', () => {
   if (renderer.xr.isPresenting) return;
   camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight);
+  sizeHandCanvas();
   if (mode === 'phonear') arFov();
 });
 applyModeLook('menu'); showBest();
